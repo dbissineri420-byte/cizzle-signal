@@ -18,58 +18,38 @@ let manager = null;
 process.on('uncaughtException', e => console.error('UNCAUGHT:', e && e.message));
 process.on('unhandledRejection', e => console.error('UNHANDLED:', e && e.message));
 
-function hookNodeErrors() {
-  try {
-    const coll = manager.nodeManager.nodes || manager.nodeManager;
-    if (!coll || !coll.forEach) return;
-    coll.forEach(n => {
-      if (!n || !n.on) return;
-      n.on('error', e => console.error('node socket:', e && e.message));
-      n.on('disconnect', c => console.error('node disconnect:', c && (c.message || c)));
-    });
-  } catch (e) { console.error('hook failed:', e.message); }
-}
-
-async function attach(client) {
+function attach(client) {
   if (manager) return;
-  try {
-    manager = new LavalinkManager({
-      nodes: [],
-      sendToShard: (guildId, payload) =>
-        client.guilds.cache.get(guildId)?.shard?.send(payload),
-      client: { id: client.user.id, username: client.user.username },
-      autoSkip: true,
-      playerOptions: {
-        defaultSearchPlatform: 'spotify',
-        onEmptyQueue: { destroyAfterMs: 120000 },
-      },
-    });
-
-    client.on('raw', d => manager.sendRawData(d));
-    manager.on('nodeError', (n, e) => console.error('nodeError:', e && e.message));
-    manager.on('error', e => console.error('manager error:', e && e.message));
-
-    await manager.init({ id: client.user.id, username: client.user.username });
-
-    manager.nodeManager.createNode({
+  manager = new LavalinkManager({
+    nodes: [{
       id: 'main',
       host: HOST,
       port: PORT,
       password: PASS,
-      secure: SECURE,
       authorization: PASS,
+      secure: SECURE,
       retryAmount: 20,
       retryDelay: 5000,
-    });
+    }],
+    sendToShard: (guildId, payload) =>
+      client.guilds.cache.get(guildId)?.shard?.send(payload),
+    client: { id: client.user.id, username: client.user.username },
+    autoSkip: true,
+    playerOptions: {
+      defaultSearchPlatform: 'spotify',
+      onEmptyQueue: { destroyAfterMs: 120000 },
+    },
+  });
 
-    hookNodeErrors();
-    setTimeout(hookNodeErrors, 1500);
-    setTimeout(hookNodeErrors, 6000);
+  client.on('raw', d => manager.sendRawData(d));
 
-    console.log('Lavalink node registered:', HOST, PORT, 'secure=' + SECURE);
-  } catch (e) {
-    console.error('attach failed:', e && e.message);
-  }
+  manager.nodeManager.on('connect', n => console.log('NODE CONNECTED:', n.id));
+  manager.nodeManager.on('error', (n, e) => console.error('node error:', e && e.message));
+  manager.nodeManager.on('disconnect', (n, r) => console.error('node disconnect:', r && (r.message || r)));
+  manager.on('error', e => console.error('manager error:', e && e.message));
+
+  manager.init({ ...client.user });
+  console.log('Lavalink init:', HOST, PORT, 'secure=' + SECURE);
 }
 
 async function playerFor(it) {
@@ -115,7 +95,7 @@ async function run(it) {
 
       let res;
       try {
-        res = await manager.search({ query: it.options.getString('query') }, it.user);
+        res = await player.search({ query: it.options.getString('query') }, it.user);
       } catch (e) {
         return it.editReply({ embeds: [err((e && e.message || 'search failed').slice(0, 160))] });
       }
