@@ -2,8 +2,8 @@ require('dotenv').config();
 const express = require('express');
 const { Pool } = require('pg');
 const { Client, GatewayIntentBits, EmbedBuilder, ActionRowBuilder,
-        ButtonBuilder, ButtonStyle, REST, Routes, SlashCommandBuilder,
-        PermissionFlagsBits } = require('discord.js');
+        ButtonBuilder, ButtonStyle, REST, Routes, SlashCommandBuilder } = require('discord.js');
+const { joinVoiceChannel, VoiceConnectionStatus, entersState } = require('@discordjs/voice');
 
 const ADMIN_ID = '899275599607136328';
 const C = { gold: 0xF5C542, green: 0x3BA55D, red: 0xED4245, blue: 0x5865F2,
@@ -15,6 +15,7 @@ const sheet = (t, c) => new EmbedBuilder().setColor(c).setTitle(t);
 const err = t => sheet(`✖  ${t}`, C.red);
 const ok = t => sheet(`✔  ${t}`, C.green);
 const isAdmin = id => id === ADMIN_ID;
+const VC = new Map();
 
 /* ---------------- db ---------------- */
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } });
@@ -97,8 +98,17 @@ app.get('/register', async (_, r) => {
   const bet = (c, d) => c.addIntegerOption(o => o.setName('amount').setDescription(d).setRequired(true).setMinValue(10));
   const A = () => new SlashCommandBuilder();
   const cmds = [
+    /* --- hub / social --- */
     A().setName('casino').setDescription('The floor'),
     A().setName('guide').setDescription('How everything works'),
+    A().setName('giveaway').setDescription('Fund a giveaway')
+      .addStringOption(o => o.setName('duration').setDescription('e.g. 5m').setRequired(true))
+      .addStringOption(o => o.setName('winners').setDescription('e.g. 3w').setRequired(true))
+      .addStringOption(o => o.setName('amount').setDescription('e.g. 2k').setRequired(true)),
+    A().setName('bug').setDescription('Report a bug')
+      .addStringOption(o => o.setName('report').setDescription('What broke').setRequired(true).setMaxLength(900)),
+
+    /* --- economy --- */
     A().setName('balance').setDescription('Wallet, bank and net worth'),
     A().setName('bank').setDescription('Move funds')
       .addStringOption(o => o.setName('action').setDescription('Deposit or withdraw').setRequired(true)
@@ -112,62 +122,64 @@ app.get('/register', async (_, r) => {
     A().setName('steal').setDescription('Rob someone')
       .addUserOption(o => o.setName('user').setDescription('Target').setRequired(true)),
     A().setName('leaderboard').setDescription('Richest players'),
-    bet(A().setName('slots').setDescription('Spin the reels'), 'Stake'),
-    bet(A().setName('blackjack').setDescription('Beat the dealer'), 'Stake'),
-    bet(A().setName('poker').setDescription('Five card poker'), 'Stake'),
-    bet(A().setName('lottery').setDescription('Pick a number 1-100'), 'Stake')
+
+    /* --- casino --- */
+    bet(A().setName('casino-slots').setDescription('Spin the reels'), 'Stake'),
+    bet(A().setName('casino-blackjack').setDescription('Beat the dealer'), 'Stake'),
+    bet(A().setName('casino-poker').setDescription('Five card poker'), 'Stake'),
+    bet(A().setName('casino-lottery').setDescription('Pick a number 1-100'), 'Stake')
       .addIntegerOption(o => o.setName('number').setDescription('1-100').setRequired(true).setMinValue(1).setMaxValue(100)),
-    bet(A().setName('russianroulette').setDescription('One in six'), 'Stake'),
-    A().setName('giveaway').setDescription('Fund a giveaway')
-      .addStringOption(o => o.setName('duration').setDescription('e.g. 5m').setRequired(true))
-      .addStringOption(o => o.setName('winners').setDescription('e.g. 3w').setRequired(true))
-      .addStringOption(o => o.setName('amount').setDescription('e.g. 2k').setRequired(true)),
-    A().setName('bug').setDescription('Report a bug')
-      .addStringOption(o => o.setName('report').setDescription('What broke').setRequired(true).setMaxLength(900)),
-    A().setName('reports').setDescription('View bug reports (admin)')
-      .addIntegerOption(o => o.setName('page').setDescription('Page')),
-    A().setName('ban').setDescription('Ban a user (admin)')
+    bet(A().setName('casino-russianroulette').setDescription('One in six'), 'Stake'),
+
+    /* --- voice --- */
+    A().setName('join').setDescription('Join a voice channel')
+      .addSubcommand(s => s.setName('vc').setDescription('Join the voice channel you are in')),
+    A().setName('leave').setDescription('Leave voice'),
+
+    /* --- admin --- */
+    A().setName('admin-ban').setDescription('Ban a user')
       .addUserOption(o => o.setName('user').setDescription('Target').setRequired(true))
       .addStringOption(o => o.setName('duration').setDescription('e.g. 7d — blank = permanent'))
       .addStringOption(o => o.setName('reason').setDescription('Reason')),
-    A().setName('kick').setDescription('Kick a user (admin)')
+    A().setName('admin-kick').setDescription('Kick a user')
       .addUserOption(o => o.setName('user').setDescription('Target').setRequired(true))
       .addStringOption(o => o.setName('reason').setDescription('Reason')),
-    A().setName('mute').setDescription('Mute a user (admin)')
+    A().setName('admin-mute').setDescription('Mute a user')
       .addUserOption(o => o.setName('user').setDescription('Target').setRequired(true))
       .addStringOption(o => o.setName('duration').setDescription('e.g. 3d — blank = permanent'))
       .addStringOption(o => o.setName('reason').setDescription('Reason')),
-    A().setName('unmute').setDescription('Unmute a user (admin)')
+    A().setName('admin-unmute').setDescription('Unmute a user')
       .addUserOption(o => o.setName('user').setDescription('Target').setRequired(true)),
-    A().setName('clear').setDescription('Delete messages (admin)')
+    A().setName('admin-clear').setDescription('Delete messages')
       .addIntegerOption(o => o.setName('count').setDescription('1-100').setRequired(true).setMinValue(1).setMaxValue(100)),
-    A().setName('logs').setDescription('Moderation log (admin)')
+    A().setName('admin-logs').setDescription('Moderation log')
       .addIntegerOption(o => o.setName('id').setDescription('Jump to a log id'))
       .addIntegerOption(o => o.setName('page').setDescription('Page')),
-    A().setName('announcement').setDescription('Post an announcement (admin)')
+    A().setName('admin-announcement').setDescription('Post an announcement')
       .addChannelOption(o => o.setName('channel').setDescription('Where').setRequired(true))
       .addStringOption(o => o.setName('text').setDescription('Message').setRequired(true).setMaxLength(1800)),
-    A().setName('admingiveaway').setDescription('Giveaway with no limits (admin)')
+    A().setName('admin-giveaway').setDescription('Giveaway with no limits')
       .addStringOption(o => o.setName('duration').setDescription('e.g. 5m').setRequired(true))
       .addStringOption(o => o.setName('winners').setDescription('e.g. 3w').setRequired(true))
       .addStringOption(o => o.setName('amount').setDescription('e.g. 2k').setRequired(true)),
-    A().setName('userlookup').setDescription('User dossier + alt check (admin)')
+    A().setName('admin-userlookup').setDescription('User dossier + alt check')
       .addUserOption(o => o.setName('user').setDescription('Target').setRequired(true)),
-    A().setName('dm').setDescription('DM a user or everyone (admin)')
+    A().setName('admin-dm').setDescription('DM a user or everyone')
       .addStringOption(o => o.setName('text').setDescription('Message').setRequired(true).setMaxLength(1500))
       .addUserOption(o => o.setName('user').setDescription('Target — leave blank for everyone')),
-    A().setName('admin').setDescription('Economy admin')
-      .addSubcommand(s => s.setName('give').setDescription('Grant coins')
-        .addUserOption(o => o.setName('user').setDescription('Who').setRequired(true))
-        .addIntegerOption(o => o.setName('amount').setDescription('Amount').setRequired(true)))
-      .addSubcommand(s => s.setName('take').setDescription('Remove coins')
-        .addUserOption(o => o.setName('user').setDescription('Who').setRequired(true))
-        .addIntegerOption(o => o.setName('amount').setDescription('Amount').setRequired(true)))
-      .addSubcommand(s => s.setName('set').setDescription('Set wallet')
-        .addUserOption(o => o.setName('user').setDescription('Who').setRequired(true))
-        .addIntegerOption(o => o.setName('amount').setDescription('Amount').setRequired(true)))
-      .addSubcommand(s => s.setName('reset').setDescription('Reset player')
-        .addUserOption(o => o.setName('user').setDescription('Who').setRequired(true))),
+    A().setName('admin-reports').setDescription('View bug reports')
+      .addIntegerOption(o => o.setName('page').setDescription('Page')),
+    A().setName('admin-give').setDescription('Grant coins')
+      .addUserOption(o => o.setName('user').setDescription('Who').setRequired(true))
+      .addIntegerOption(o => o.setName('amount').setDescription('Amount').setRequired(true)),
+    A().setName('admin-take').setDescription('Remove coins')
+      .addUserOption(o => o.setName('user').setDescription('Who').setRequired(true))
+      .addIntegerOption(o => o.setName('amount').setDescription('Amount').setRequired(true)),
+    A().setName('admin-set').setDescription('Set wallet')
+      .addUserOption(o => o.setName('user').setDescription('Who').setRequired(true))
+      .addIntegerOption(o => o.setName('amount').setDescription('Amount').setRequired(true)),
+    A().setName('admin-reset').setDescription('Reset player')
+      .addUserOption(o => o.setName('user').setDescription('Who').setRequired(true)),
   ].map(c => c.toJSON());
   try {
     const d = await new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN)
@@ -177,7 +189,8 @@ app.get('/register', async (_, r) => {
 });
 
 /* ---------------- client ---------------- */
-const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers] });
+const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers,
+                                      GatewayIntentBits.GuildVoiceStates] });
 client.once('ready', async () => {
   console.log('Cizzle online as ' + client.user.tag);
   for (const g of (await pool.query("SELECT * FROM giveaways WHERE status='open'")).rows) armGiveaway(g);
@@ -347,9 +360,10 @@ client.on('interactionCreate', async it => {
     switch (it.commandName) {
 
       case 'guide': return it.reply({ embeds: [new EmbedBuilder().setColor(C.blue).setTitle('▸  GUIDE')
-        .setDescription(`${BAR}\n**MONEY**\n\`/balance\` \`/bank\` \`/daily\` \`/weekly\` \`/monthly\` \`/work\`\n\n` +
-          `**GAMES**\n\`/slots\` \`/blackjack\` \`/poker\` \`/lottery\` \`/russianroulette\`\n\n` +
-          `**OTHER**\n\`/steal\` \`/giveaway\` \`/leaderboard\` \`/vip\` \`/casino\` \`/bug\`\n${BAR}\n` +
+        .setDescription(`${BAR}\n**ECONOMY**\n\`/balance\` \`/bank\` \`/daily\` \`/weekly\` \`/monthly\` \`/work\` \`/steal\`\n\n` +
+          `**CASINO**\n\`/casino\` and \`/casino-slots\` \`/casino-blackjack\` \`/casino-poker\` \`/casino-lottery\` \`/casino-russianroulette\`\n\n` +
+          `**VOICE**\n\`/join vc\` \`/leave\`\n\n` +
+          `**SOCIAL**\n\`/giveaway\` \`/leaderboard\` \`/vip\` \`/bug\`\n${BAR}\n` +
           `Bank is safe from games and theft.\nSteal works 20%, up to 15% of a wallet.\nVIP: 4× daily + \`/monthly\`.`)] });
 
       case 'casino': {
@@ -359,8 +373,8 @@ client.on('interactionCreate', async it => {
           .setAuthor({ name: it.user.username, iconURL: it.user.displayAvatarURL() })
           .setTitle('▸  THE FLOOR')
           .setDescription(`${BAR}\n**WALLET**  ${money(u.wallet)}\n**BANK**  ${money(u.bank)}\n\n` +
-            `🎰  **Slots**  \`/slots\`\n🃏  **Blackjack**  \`/blackjack\`\n♠️  **Poker**  \`/poker\`\n` +
-            `🔢  **Lottery**  \`/lottery\`\n🔫  **Russian Roulette**  \`/russianroulette\`\n${BAR}\nButtons stake **100**.`)
+            `🎰  **Slots**  \`/casino-slots\`\n🃏  **Blackjack**  \`/casino-blackjack\`\n♠️  **Poker**  \`/casino-poker\`\n` +
+            `🔢  **Lottery**  \`/casino-lottery\`\n🔫  **Russian Roulette**  \`/casino-russianroulette\`\n${BAR}\nButtons stake **100**.`)
           .setFooter({ text: 'Bank it while you are ahead.' })],
           components: [new ActionRowBuilder().addComponents(
             new ButtonBuilder().setCustomId('cs:slots').setLabel('SLOTS').setStyle(ButtonStyle.Secondary),
@@ -468,12 +482,44 @@ client.on('interactionCreate', async it => {
           .setDescription(`${BAR}\n\n${rows.map((r, i) => `${m[i] || `**${i + 1}.**`}  <@${r.id}> — ${money(r.net)}`).join('\n')}\n\n${BAR}`)] });
       }
 
-      case 'slots': await it.deferReply(); return gSlots(it, uid, a);
-      case 'blackjack': await it.deferReply(); return gBlackjack(it, uid, a);
-      case 'poker': await it.deferReply(); return gPoker(it, uid, a);
-      case 'russianroulette': await it.deferReply(); return gRoulette(it, uid, a);
-      case 'lottery': await it.deferReply(); return gLottery(it, uid, a, it.options.getInteger('number'));
+      case 'casino-slots': await it.deferReply(); return gSlots(it, uid, a);
+      case 'casino-blackjack': await it.deferReply(); return gBlackjack(it, uid, a);
+      case 'casino-poker': await it.deferReply(); return gPoker(it, uid, a);
+      case 'casino-russianroulette': await it.deferReply(); return gRoulette(it, uid, a);
+      case 'casino-lottery': await it.deferReply(); return gLottery(it, uid, a, it.options.getInteger('number'));
 
+      /* ---------------- voice ---------------- */
+      case 'join': {
+        await it.deferReply();
+        const ch = it.member?.voice?.channel;
+        if (!ch) return it.editReply({ embeds: [err('Join a voice channel first.')] });
+        const old = VC.get(it.guildId);
+        if (old) old.destroy();
+        const conn = joinVoiceChannel({ channelId: ch.id, guildId: it.guildId,
+          adapterCreator: it.guild.voiceAdapterCreator, selfDeaf: true });
+        VC.set(it.guildId, conn);
+        conn.on(VoiceConnectionStatus.Disconnected, async () => {
+          try {
+            await Promise.race([
+              entersState(conn, VoiceConnectionStatus.Signalling, 5000),
+              entersState(conn, VoiceConnectionStatus.Connecting, 5000),
+            ]);
+          } catch {
+            try { conn.reconnect(); } catch { conn.destroy(); VC.delete(it.guildId); }
+          }
+        });
+        return it.editReply({ embeds: [ok(`Joined **${ch.name}**.`).setDescription('Staying until `/leave`.')] });
+      }
+      case 'leave': {
+        await it.deferReply();
+        const conn = VC.get(it.guildId);
+        if (!conn) return it.editReply({ embeds: [err('Not connected.')] });
+        conn.destroy();
+        VC.delete(it.guildId);
+        return it.editReply({ embeds: [ok('Left voice.')] });
+      }
+
+      /* ---------------- social ---------------- */
       case 'giveaway': {
         await it.deferReply();
         const dur = parseDur(it.options.getString('duration'));
@@ -492,7 +538,16 @@ client.on('interactionCreate', async it => {
         return runGiveaway(it, uid, dur, winners, amt);
       }
 
-      case 'admingiveaway': {
+      case 'bug': {
+        await it.deferReply({ ephemeral: true });
+        const body = it.options.getString('report');
+        const r = await pool.query('INSERT INTO reports (user_id,tag,body,created) VALUES ($1,$2,$3,$4) RETURNING id',
+          [uid, it.user.tag, body, Date.now()]);
+        return it.editReply({ embeds: [ok(`Bug #${r.rows[0].id} filed.`).setDescription(body)] });
+      }
+
+      /* ---------------- admin ---------------- */
+      case 'admin-giveaway': {
         if (!isAdmin(uid)) return it.reply({ embeds: [err('Admin only.')], ephemeral: true });
         await it.deferReply();
         const dur = parseDur(it.options.getString('duration'));
@@ -502,15 +557,7 @@ client.on('interactionCreate', async it => {
         return runGiveaway(it, uid, dur, winners, amt);
       }
 
-      case 'bug': {
-        await it.deferReply({ ephemeral: true });
-        const body = it.options.getString('report');
-        const r = await pool.query('INSERT INTO reports (user_id,tag,body,created) VALUES ($1,$2,$3,$4) RETURNING id',
-          [uid, it.user.tag, body, Date.now()]);
-        return it.editReply({ embeds: [ok(`Bug #${r.rows[0].id} filed.`).setDescription(body)] });
-      }
-
-      case 'reports': {
+      case 'admin-reports': {
         if (!isAdmin(uid)) return it.reply({ embeds: [err('Admin only.')], ephemeral: true });
         await it.deferReply({ ephemeral: true });
         const page = Math.max(1, it.options.getInteger('page') || 1);
@@ -521,7 +568,7 @@ client.on('interactionCreate', async it => {
           .setFooter({ text: `Page ${page}` })] });
       }
 
-      case 'ban': {
+      case 'admin-ban': {
         if (!isAdmin(uid)) return it.reply({ embeds: [err('Admin only.')], ephemeral: true });
         await it.deferReply();
         const target = it.options.getUser('user');
@@ -535,7 +582,7 @@ client.on('interactionCreate', async it => {
             `**REASON**  ${reason}\n**LOG**  #${id}\n${BAR}`)] });
       }
 
-      case 'kick': {
+      case 'admin-kick': {
         if (!isAdmin(uid)) return it.reply({ embeds: [err('Admin only.')], ephemeral: true });
         await it.deferReply();
         const target = it.options.getUser('user');
@@ -548,7 +595,7 @@ client.on('interactionCreate', async it => {
           .setDescription(`${BAR}\n**USER**  ${target.tag}\n**REASON**  ${reason}\n**LOG**  #${id}\n${BAR}`)] });
       }
 
-      case 'mute': {
+      case 'admin-mute': {
         if (!isAdmin(uid)) return it.reply({ embeds: [err('Admin only.')], ephemeral: true });
         await it.deferReply();
         const target = it.options.getUser('user');
@@ -565,7 +612,7 @@ client.on('interactionCreate', async it => {
             `**REASON**  ${reason}\n**LOG**  #${id}\n${BAR}`)] });
       }
 
-      case 'unmute': {
+      case 'admin-unmute': {
         if (!isAdmin(uid)) return it.reply({ embeds: [err('Admin only.')], ephemeral: true });
         await it.deferReply();
         const target = it.options.getUser('user');
@@ -578,7 +625,7 @@ client.on('interactionCreate', async it => {
         return it.editReply({ embeds: [ok(`${target.tag} unmuted.`)] });
       }
 
-      case 'clear': {
+      case 'admin-clear': {
         if (!isAdmin(uid)) return it.reply({ embeds: [err('Admin only.')], ephemeral: true });
         await it.deferReply({ ephemeral: true });
         const n = it.options.getInteger('count');
@@ -586,7 +633,7 @@ client.on('interactionCreate', async it => {
         return it.editReply({ embeds: [ok(del ? `Deleted ${del.size}.` : 'Could not delete — messages may be over 14 days old.')] });
       }
 
-      case 'logs': {
+      case 'admin-logs': {
         if (!isAdmin(uid)) return it.reply({ embeds: [err('Admin only.')], ephemeral: true });
         await it.deferReply({ ephemeral: true });
         const one = it.options.getInteger('id');
@@ -604,10 +651,10 @@ client.on('interactionCreate', async it => {
         const tag = { ban: '🔨', kick: '👢', mute: '🔇' };
         return it.editReply({ embeds: [new EmbedBuilder().setColor(C.blue).setTitle('▸  MODERATION LOG')
           .setDescription(rows.map(l => `${tag[l.type] || '•'} **#${l.id}** ${l.target_tag} · ${l.duration} · ${l.reason}`).join('\n'))
-          .setFooter({ text: `Page ${page} · /logs id:<n> for detail` })] });
+          .setFooter({ text: `Page ${page} · /admin-logs id:<n> for detail` })] });
       }
 
-      case 'announcement': {
+      case 'admin-announcement': {
         if (!isAdmin(uid)) return it.reply({ embeds: [err('Admin only.')], ephemeral: true });
         await it.deferReply({ ephemeral: true });
         const ch = it.options.getChannel('channel');
@@ -617,7 +664,7 @@ client.on('interactionCreate', async it => {
         return it.editReply({ embeds: [ok(`Posted in ${ch}.`)] });
       }
 
-      case 'userlookup': {
+      case 'admin-userlookup': {
         if (!isAdmin(uid)) return it.reply({ embeds: [err('Admin only.')], ephemeral: true });
         await it.deferReply({ ephemeral: true });
         const target = it.options.getUser('user');
@@ -648,7 +695,7 @@ client.on('interactionCreate', async it => {
             `**SUSPECTED ALTS**\n${cands.length ? cands.slice(0, 5).map(c => `• <@${c.o.id}> — ${c.why.join(', ')}`).join('\n') : 'none'}`)] });
       }
 
-      case 'dm': {
+      case 'admin-dm': {
         if (!isAdmin(uid)) return it.reply({ embeds: [err('Admin only.')], ephemeral: true });
         await it.deferReply({ ephemeral: true });
         const text = it.options.getString('text');
@@ -669,15 +716,33 @@ client.on('interactionCreate', async it => {
         return it.editReply({ embeds: [ok(`Sent ${good}. Failed ${bad}.`)] });
       }
 
-      case 'admin': {
+      case 'admin-give': {
         if (!isAdmin(uid)) return it.reply({ embeds: [err('Admin only.')], ephemeral: true });
         await it.deferReply({ ephemeral: true });
-        const sub = it.options.getSubcommand(), t = it.options.getUser('user');
-        if (sub === 'give') { const w = await addWallet(t.id, a); return it.editReply({ embeds: [ok(`Gave ${money(a)}. Now ${money(w)}.`)] }); }
-        if (sub === 'take') { await pool.query('UPDATE players SET wallet=GREATEST(wallet-$1,0) WHERE id=$2', [a, t.id]); return it.editReply({ embeds: [ok(`Took ${money(a)}.`)] }); }
-        if (sub === 'set') { await ensure(t.id); await pool.query('UPDATE players SET wallet=$1 WHERE id=$2', [a, t.id]); return it.editReply({ embeds: [ok(`Set to ${money(a)}.`)] }); }
-        if (sub === 'reset') { await ensure(t.id); await pool.query('UPDATE players SET wallet=1000,bank=0,wagered=0,wins=0 WHERE id=$1', [t.id]); return it.editReply({ embeds: [ok('Reset.')] }); }
-        return;
+        const w = await addWallet(it.options.getUser('user').id, a);
+        return it.editReply({ embeds: [ok(`Gave ${money(a)}. Now ${money(w)}.`)] });
+      }
+      case 'admin-take': {
+        if (!isAdmin(uid)) return it.reply({ embeds: [err('Admin only.')], ephemeral: true });
+        await it.deferReply({ ephemeral: true });
+        await pool.query('UPDATE players SET wallet=GREATEST(wallet-$1,0) WHERE id=$2', [a, it.options.getUser('user').id]);
+        return it.editReply({ embeds: [ok(`Took ${money(a)}.`)] });
+      }
+      case 'admin-set': {
+        if (!isAdmin(uid)) return it.reply({ embeds: [err('Admin only.')], ephemeral: true });
+        await it.deferReply({ ephemeral: true });
+        const t = it.options.getUser('user');
+        await ensure(t.id);
+        await pool.query('UPDATE players SET wallet=$1 WHERE id=$2', [a, t.id]);
+        return it.editReply({ embeds: [ok(`Set to ${money(a)}.`)] });
+      }
+      case 'admin-reset': {
+        if (!isAdmin(uid)) return it.reply({ embeds: [err('Admin only.')], ephemeral: true });
+        await it.deferReply({ ephemeral: true });
+        const t = it.options.getUser('user');
+        await ensure(t.id);
+        await pool.query('UPDATE players SET wallet=1000,bank=0,wagered=0,wins=0 WHERE id=$1', [t.id]);
+        return it.editReply({ embeds: [ok('Reset.')] });
       }
     }
   } catch (e) {
