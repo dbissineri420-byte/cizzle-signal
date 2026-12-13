@@ -1,150 +1,68 @@
-const { joinVoiceChannel, createAudioPlayer, createAudioResource, AudioPlayerStatus,
-        VoiceConnectionStatus, entersState, StreamType } = require('@discordjs/voice');
 const { EmbedBuilder, SlashCommandBuilder } = require('discord.js');
-const youtubedl = require('youtube-dl-exec');
-process.env.FFMPEG_PATH = require('ffmpeg-static');
+const { LavalinkManager } = require('lavalink-client');
 
 const C = { gold: 0xF5C542, green: 0x3BA55D, red: 0xED4245, blue: 0x5865F2 };
 const BAR = '━━━━━━━━━━━━━━━━━━';
 const err = t => new EmbedBuilder().setColor(C.red).setTitle(`✖  ${t}`);
 const ok = t => new EmbedBuilder().setColor(C.green).setTitle(`✔  ${t}`);
-const Q = new Map();
-const MAX = 50;
 
 const MINE = new Set(['play', 'skip', 'stop', 'pause', 'resume', 'queue', 'nowplaying']);
 
-const FLAGS = { quiet: true, noWarnings: true, noPlaylist: true };
+const HOST = process.env.LAVALINK_HOST || 'us.lavalink.heavencloud.in';
+const PORT = Number(process.env.LAVALINK_PORT || 443);
+const PASS = process.env.LAVALINK_PASSWORD || 'heavencloud';
+const SECURE = String(process.env.LAVALINK_SECURE ?? 'true') === 'true';
 
-let spToken = null, spExp = 0;
+let manager = null;
 
-async function token() {
-  if (spToken && Date.now() < spExp - 60000) return spToken;
-  const id = process.env.SPOTIFY_CLIENT_ID.trim(), sec = process.env.SPOTIFY_CLIENT_SECRET.trim();
-  const res = await fetch('https://accounts.spotify.com/api/token', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      Authorization: 'Basic ' + Buffer.from(`${id}:${sec}`).toString('base64'),
+function attach(client) {
+  if (manager) return;
+  manager = new LavalinkManager({
+    nodes: [{
+      host: HOST,
+      port: PORT,
+      password: PASS,
+      secure: SECURE,
+      authorization: PASS,
+      retryAmount: 10,
+      retryDelay: 5000,
+    }],
+    sendToShard: (guildId, payload) =>
+      client.guilds.cache.get(guildId)?.shard?.send(payload),
+    client: { id: client.user.id, username: client.user.username },
+    autoSkip: true,
+    playerOptions: {
+      defaultSearchPlatform: 'spotify',
+      onEmptyQueue: { destroyAfterMs: 120000 },
     },
-    body: 'grant_type=client_credentials',
   });
-  if (!res.ok) throw new Error(`Spotify auth ${res.status}`);
-  const j = await res.json();
-  spToken = j.access_token;
-  spExp = Date.now() + j.expires_in * 1000;
-  return spToken;
+  client.on('raw', d => manager.sendRawData(d));
+  manager.init({ id: client.user.id, username: client.user.username });
+  manager.on('nodeError', (n, e) => console.error('Lavalink node:', e && e.message));
+  console.log('Lavalink attached:', HOST);
 }
 
-async function api(path) {
-  const t = await token();
-  const r = await fetch(`https://api.spotify.com/v1${path}`, { headers: { Authorization: `Bearer ${t}` } });
-  if (!r.ok) throw new Error(`Spotify ${r.status} on ${path.split('?')[0]}`);
-  return r.json();
-}
-
-/* ---------- soundcloud ---------- */
-async function scFindList(query) {
-  const r = await youtubedl(`scsearch5:${query}`, { ...FLAGS, dumpSingleJson: true, flatPlaylist: true });
-  const arr = r && r.entries ? r.entries : [r];
-  return arr.filter(Boolean)
-    .map(o => ({ title: o.title || query, url: o.webpage_url || o.url }))
-    .filter(x => x.url);
-}
-
-/* ---------- resolve ---------- */
-async function resolve(q) {
-  const out = [];
-
-  if (/open\.spotify\.com\/track\//.test(q)) {
-    const id = (q.match(/track\/([A-Za-z0-9]+)/) || [])[1];
-    const t = await api(`/tracks/${id}`);
-    out.push({ title: `${t.name} — ${t.artists.map(a => a.name).join(', ')}`, search: `${t.name} ${t.artists.map(a => a.name).join(' ')}` });
-    return out;
-  }
-
-  if (/open\.spotify\.com\/(playlist|album)\//.test(q)) {
-    const kind = q.includes('/playlist/') ? 'playlist' : 'album';
-    const pid = (q.match(/(playlist|album)\/([A-Za-z0-9]+)/) || [])[2];
-    const d = kind === 'playlist' ? await api(`/playlists/${pid}`) : await api(`/albums/${pid}`);
-    const items = ((d.tracks && d.tracks.items) || []).slice(0, MAX);
-    for (const i of items) {
-      const t = i.track || i;
-      if (!t || !t.name) continue;
-      out.push({ title: `${t.name} — ${(t.artists || []).map(a => a.name).join(', ')}`, search: `${t.name} ${(t.artists || []).map(a => a.name).join(' ')}` });
-    }
-    return out;
-  }
-
-  const s = await api(`/search?q=${encodeURIComponent(q)}&type=track&limit=1`);
-  const hit = s.tracks && s.tracks.items && s.tracks.items[0];
-  if (hit) out.push({ title: `${hit.name} — ${hit.artists.map(a => a.name).join(', ')}`, search: `${hit.name} ${hit.artists.map(a => a.name).join(' ')}` });
-  return out;
-}
-
-/* ---------- voice ---------- */
-async function connect(it) {
+async function playerFor(it) {
   const ch = it.member?.voice?.channel;
-  if (!ch) return null;
-  let q = Q.get(it.guildId);
-  if (q?.conn && q.conn.joinConfig.channelId === ch.id) return q;
-  if (q?.conn) { try { q.conn.destroy(); } catch {} }
-  const conn = joinVoiceChannel({ channelId: ch.id, guildId: it.guildId,
-    adapterCreator: it.guild.voiceAdapterCreator, selfDeaf: true });
-  conn.on(VoiceConnectionStatus.Disconnected, async () => {
-    try {
-      await Promise.race([
-        entersState(conn, VoiceConnectionStatus.Signalling, 5000),
-        entersState(conn, VoiceConnectionStatus.Connecting, 5000)]);
-    } catch { try { conn.reconnect(); } catch { conn.destroy(); Q.delete(it.guildId); } }
-  });
-  const player = createAudioPlayer();
-  conn.subscribe(player);
-  q = { conn, player, tracks: [], current: null, busy: false, stopped: false, proc: null };
-  Q.set(it.guildId, q);
-  player.on(AudioPlayerStatus.Idle, () => { if (!q.busy) next(it.guildId); });
-  player.on('error', () => { if (!q.busy) next(it.guildId); });
-  return q;
-}
-
-async function next(gid) {
-  const q = Q.get(gid);
-  if (!q) return;
-  q.busy = true;
-  if (q.stopped) { q.stopped = false; q.busy = false; return; }
-  const t = q.tracks.shift();
-  if (!t) { q.current = null; q.busy = false; return; }
-
-  let proc = null;
-  try {
-    const hits = await scFindList(t.search);
-    for (const h of hits) {
-      try {
-        const info = await youtubedl(h.url, { ...FLAGS, dumpSingleJson: true });
-        if (!info || (info.formats && info.formats.length === 0)) continue;
-        proc = youtubedl.exec(h.url, { ...FLAGS, format: 'bestaudio/best', output: '-' },
-          { stdio: ['ignore', 'pipe', 'ignore'] });
-        break;
-      } catch (e) {
-        console.log('skip:', h.title, (e.message || '').split('\n').pop());
-      }
-    }
-  } catch (e) {
-    console.log('search failed:', t.title, e && e.message);
+  if (!ch) return { error: 'Join a voice channel first.' };
+  let p = manager.getPlayer(it.guildId);
+  if (p && p.voiceChannelId !== ch.id) { await p.move(ch.id); return { p }; }
+  if (!p) {
+    p = manager.createPlayer({
+      guildId: it.guildId,
+      voiceChannelId: ch.id,
+      textChannelId: it.channelId,
+      selfDeaf: true,
+      volume: 80,
+    });
+    await p.connect();
   }
-
-  if (!proc) {
-    console.log('no playable match:', t.title);
-    q.busy = false; return next(gid);
-  }
-  q.proc = proc;
-  q.current = t.title;
-  q.player.play(createAudioResource(proc.stdout, { inputType: StreamType.Arbitrary }));
-  q.busy = false;
+  return { p };
 }
 
 const cmds = [
-  new SlashCommandBuilder().setName('play').setDescription('Play a Spotify link or search')
-    .addStringOption(o => o.setName('query').setDescription('Spotify link or search').setRequired(true)),
+  new SlashCommandBuilder().setName('play').setDescription('Play a Spotify, YouTube or Apple Music link, or search')
+    .addStringOption(o => o.setName('query').setDescription('Link or search').setRequired(true)),
   new SlashCommandBuilder().setName('skip').setDescription('Skip the current track'),
   new SlashCommandBuilder().setName('stop').setDescription('Stop and clear the queue'),
   new SlashCommandBuilder().setName('pause').setDescription('Pause'),
@@ -155,76 +73,81 @@ const cmds = [
 
 async function run(it) {
   if (!MINE.has(it.commandName)) return false;
+  if (!manager) { await it.reply({ embeds: [err('Audio engine not ready yet.')], ephemeral: true }); return true; }
+  const p = manager.getPlayer(it.guildId);
   const gid = it.guildId;
-  const q = Q.get(gid);
+
   switch (it.commandName) {
 
     case 'play': {
       await it.deferReply();
-      if (!it.member?.voice?.channel) return it.editReply({ embeds: [err('Join a voice channel first.')] });
-      let tracks;
-      try { tracks = await resolve(it.options.getString('query')); }
-      catch (e) { return it.editReply({ embeds: [err(e.message.slice(0, 150))] }); }
-      if (!tracks.length) return it.editReply({ embeds: [err('Nothing found.')] });
-      const queue = await connect(it);
-      if (!queue) return it.editReply({ embeds: [err('Could not join voice.')] });
-      const room = MAX - queue.tracks.length;
-      queue.tracks.push(...tracks.slice(0, Math.max(room, 0)));
-      if (!queue.current) next(gid);
+      const { p: player, error } = await playerFor(it);
+      if (error) return it.editReply({ embeds: [err(error)] });
+
+      let res;
+      try {
+        res = await manager.search({ query: it.options.getString('query') }, it.user);
+      } catch (e) {
+        return it.editReply({ embeds: [err('Search failed — try another link.')] });
+      }
+      if (!res || !res.tracks || !res.tracks.length) return it.editReply({ embeds: [err('Nothing found.')] });
+
+      player.queue.add(res.tracks);
+      if (!player.playing && !player.paused) player.play();
+
+      const many = res.tracks.length > 1;
       return it.editReply({ embeds: [new EmbedBuilder().setColor(C.gold)
-        .setTitle(tracks.length > 1 ? '▸  QUEUED PLAYLIST' : '▸  QUEUED')
-        .setDescription(`${BAR}\n${tracks.length > 1 ? `**${tracks.length} tracks**` : `**${tracks[0].title}**`}\n${BAR}`)] });
+        .setTitle(many ? '▸  QUEUED PLAYLIST' : '▸  QUEUED')
+        .setDescription(`${BAR}\n${many ? `**${res.tracks.length} tracks**` : `**${res.tracks[0].info.title}**`}\n${BAR}`)] });
     }
 
     case 'skip': {
       await it.deferReply();
-      if (!q?.current) return it.editReply({ embeds: [err('Nothing playing.')] });
-      q.stopped = true;
-      try { q.proc?.kill(); } catch {}
-      q.player.stop();
+      if (!p || !p.queue.current) return it.editReply({ embeds: [err('Nothing playing.')] });
+      await p.skip();
       return it.editReply({ embeds: [ok('Skipped.')] });
     }
 
     case 'stop': {
       await it.deferReply();
-      if (!q) return it.editReply({ embeds: [err('Not connected.')] });
-      q.tracks = []; q.current = null; q.stopped = true;
-      try { q.proc?.kill(); } catch {}
-      q.player.stop();
+      if (!p) return it.editReply({ embeds: [err('Not connected.')] });
+      await p.destroy();
       return it.editReply({ embeds: [ok('Stopped.')] });
     }
 
     case 'pause': {
       await it.deferReply();
-      if (!q?.current) return it.editReply({ embeds: [err('Nothing playing.')] });
-      q.player.pause();
+      if (!p || !p.queue.current) return it.editReply({ embeds: [err('Nothing playing.')] });
+      await p.pause(true);
       return it.editReply({ embeds: [ok('Paused.')] });
     }
 
     case 'resume': {
       await it.deferReply();
-      if (!q) return it.editReply({ embeds: [err('Nothing playing.')] });
-      q.player.unpause();
+      if (!p) return it.editReply({ embeds: [err('Nothing playing.')] });
+      await p.resume();
       return it.editReply({ embeds: [ok('Resumed.')] });
     }
 
     case 'nowplaying': {
       await it.deferReply();
-      if (!q?.current) return it.editReply({ embeds: [err('Nothing playing.')] });
+      const cur = p && p.queue.current;
+      if (!cur) return it.editReply({ embeds: [err('Nothing playing.')] });
       return it.editReply({ embeds: [new EmbedBuilder().setColor(C.blue).setTitle('▸  NOW PLAYING')
-        .setDescription(`${BAR}\n**${q.current}**\n${BAR}`)] });
+        .setDescription(`${BAR}\n**${cur.info.title}**\n*${cur.info.author}*\n${BAR}`)] });
     }
 
     case 'queue': {
       await it.deferReply();
-      if (!q?.tracks.length) return it.editReply({ embeds: [err('Queue empty.')] });
-      const list = q.tracks.slice(0, 10).map((t, i) => `\`${i + 1}\` ${t.title.slice(0, 70)}`).join('\n');
+      const list = p ? p.queue.tracks : [];
+      if (!list.length) return it.editReply({ embeds: [err('Queue empty.')] });
+      const body = list.slice(0, 10).map((t, i) => `\`${i + 1}\` ${t.info.title.slice(0, 70)}`).join('\n');
       return it.editReply({ embeds: [new EmbedBuilder().setColor(C.blue).setTitle('▸  QUEUE')
-        .setDescription(`${BAR}\n${list}\n${BAR}`)
-        .setFooter({ text: `${q.tracks.length} queued` })] });
+        .setDescription(`${BAR}\n${body}\n${BAR}`)
+        .setFooter({ text: `${list.length} queued` })] });
     }
   }
   return true;
 }
 
-module.exports = { cmds, run, Q };
+module.exports = { cmds, run, attach, get manager() { return manager; } };
