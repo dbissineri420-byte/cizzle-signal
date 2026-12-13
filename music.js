@@ -118,10 +118,15 @@ async function next(gid) {
   const t = q.tracks.shift();
   if (!t) { q.current = null; q.busy = false; return; }
   try {
+    console.log('downloading:', t.title);
     const buf = await client().downloadTrack(t.url);
+    console.log('downloaded bytes:', buf && buf.length);
     q.current = t.title;
     q.player.play(createAudioResource(Readable.from(buf), { inputType: StreamType.Arbitrary }));
-  } catch { q.busy = false; return next(gid); }
+  } catch (e) {
+    console.error('DOWNLOAD FAILED:', t.title, e && e.message);
+    q.busy = false; return next(gid);
+  }
   q.busy = false;
 }
 
