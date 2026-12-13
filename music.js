@@ -15,15 +15,28 @@ let spReady = false;
 const MINE = new Set(['play', 'skip', 'stop', 'pause', 'resume', 'queue', 'nowplaying']);
 
 async function initSpotify() {
-  if (!process.env.SPOTIFY_CLIENT_ID || !process.env.SPOTIFY_CLIENT_SECRET) return;
+  const id = process.env.SPOTIFY_CLIENT_ID;
+  const sec = process.env.SPOTIFY_CLIENT_SECRET;
+  if (!id || !sec) { console.log('No Spotify keys — YouTube only.'); return; }
   try {
+    const res = await fetch('https://accounts.spotify.com/api/token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Authorization: 'Basic ' + Buffer.from(`${id.trim()}:${sec.trim()}`).toString('base64'),
+      },
+      body: 'grant_type=client_credentials',
+    });
+    if (!res.ok) throw new Error(`token endpoint said ${res.status}`);
+    const j = await res.json();
     await playdl.setToken({
       spotify: {
-        client_id: process.env.SPOTIFY_CLIENT_ID,
-        client_secret: process.env.SPOTIFY_CLIENT_SECRET,
+        client_id: id.trim(),
+        client_secret: sec.trim(),
         refresh_token: '',
-        access_token: '',
-        expires_in: 0,
+        access_token: j.access_token,
+        expires_in: j.expires_in,
+        token_type: 'Bearer',
       },
     });
     spReady = true;
@@ -37,7 +50,7 @@ async function resolve(q) {
   try { isSp = playdl.sp_validate(q); } catch { isSp = false; }
 
   if (isSp) {
-    if (!spReady) throw new Error('Spotify is not connected on the host.');
+    if (!spReady) throw new Error('Spotify is not connected — check the host logs.');
     const sp = await playdl.spotify(q);
     const line = o => `${o.name} ${(o.artists || []).map(a => a.name).join(' ')}`;
     if (sp.type === 'track') out.push({ title: `${sp.name} — ${(sp.artists || []).map(a => a.name).join(', ')}`, search: line(sp) });
