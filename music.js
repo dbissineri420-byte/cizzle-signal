@@ -8,9 +8,9 @@ const ok = t => new EmbedBuilder().setColor(C.green).setTitle(`✔  ${t}`);
 
 const MINE = new Set(['play', 'skip', 'stop', 'pause', 'resume', 'queue', 'nowplaying']);
 
-const HOST = process.env.LAVALINK_HOST || 'us.lavalink.heavencloud.in';
+const HOST = process.env.LAVALINK_HOST || 'lavalinkv4.serenetia.com';
 const PORT = Number(process.env.LAVALINK_PORT || 443);
-const PASS = process.env.LAVALINK_PASSWORD || 'heavencloud';
+const PASS = process.env.LAVALINK_PASSWORD || 'cizzle';
 const SECURE = String(process.env.LAVALINK_SECURE ?? 'true') === 'true';
 
 let manager = null;
@@ -22,46 +22,59 @@ function hookNodeErrors() {
   try {
     const coll = manager.nodeManager.nodes || manager.nodeManager;
     if (!coll || !coll.forEach) return;
-    coll.forEach(n => {
-      if (!n || !n.on) return;
-      n.on('error', e => console.error('Lavalink node socket:', e && e.message));
-    });
+    coll.forEach(n => { if (n && n.on) n.on('error', e => console.error('node socket:', e && e.message)); });
   } catch (e) { console.error('hook failed:', e.message); }
 }
 
-function attach(client) {
+async function attach(client) {
   if (manager) return;
-  manager = new LavalinkManager({
-    nodes: [{
+  try {
+    manager = new LavalinkManager({
+      nodes: [],
+      sendToShard: (guildId, payload) =>
+        client.guilds.cache.get(guildId)?.shard?.send(payload),
+      client: { id: client.user.id, username: client.user.username },
+      autoSkip: true,
+      playerOptions: {
+        defaultSearchPlatform: 'spotify',
+        onEmptyQueue: { destroyAfterMs: 120000 },
+      },
+    });
+
+    client.on('raw', d => manager.sendRawData(d));
+    manager.on('nodeError', (n, e) => console.error('nodeError:', e && e.message));
+    manager.on('error', e => console.error('manager error:', e && e.message));
+
+    await manager.init({ id: client.user.id, username: client.user.username });
+
+    manager.nodeManager.createNode({
       host: HOST,
       port: PORT,
       password: PASS,
       secure: SECURE,
       authorization: PASS,
-      retryAmount: 10,
+      retryAmount: 20,
       retryDelay: 5000,
-    }],
-    sendToShard: (guildId, payload) =>
-      client.guilds.cache.get(guildId)?.shard?.send(payload),
-    client: { id: client.user.id, username: client.user.username },
-    autoSkip: true,
-    playerOptions: {
-      defaultSearchPlatform: 'spotify',
-      onEmptyQueue: { destroyAfterMs: 120000 },
-    },
-  });
+    });
 
-  client.on('raw', d => manager.sendRawData(d));
-  manager.on('nodeError', (n, e) => console.error('Lavalink nodeError:', e && e.message));
-  manager.on('error', e => console.error('Lavalink manager error:', e && e.message));
+    hookNodeErrors();
+    setTimeout(hookNodeErrors, 1500);
+    setTimeout(hookNodeErrors, 6000);
 
-  manager.init({ id: client.user.id, username: client.user.username });
+    console.log('Lavalink node registered:', HOST, PORT, 'secure=' + SECURE);
+  } catch (e) {
+    console.error('attach failed:', e && e.message);
+  }
+}
 
-  hookNodeErrors();
-  setTimeout(hookNodeErrors, 2000);
-  setTimeout(hookNodeErrors, 8000);
-
-  console.log('Lavalink attached:', HOST);
+function nodeReady() {
+  try {
+    const coll = manager && (manager.nodeManager.nodes || manager.nodeManager);
+    if (!coll) return false;
+    let ok2 = false;
+    coll.forEach(n => { if (n && n.connected) ok2 = true; });
+    return ok2;
+  } catch { return false; }
 }
 
 async function playerFor(it) {
@@ -102,6 +115,7 @@ async function run(it) {
 
     case 'play': {
       await it.deferReply();
+      if (!nodeReady()) return it.editReply({ embeds: [err('No audio node connected — check the host logs.')] });
       const { p: player, error } = await playerFor(it);
       if (error) return it.editReply({ embeds: [err(error)] });
 
