@@ -15,6 +15,20 @@ const SECURE = String(process.env.LAVALINK_SECURE ?? 'true') === 'true';
 
 let manager = null;
 
+process.on('uncaughtException', e => console.error('UNCAUGHT:', e && e.message));
+process.on('unhandledRejection', e => console.error('UNHANDLED:', e && e.message));
+
+function hookNodeErrors() {
+  try {
+    const coll = manager.nodeManager.nodes || manager.nodeManager;
+    if (!coll || !coll.forEach) return;
+    coll.forEach(n => {
+      if (!n || !n.on) return;
+      n.on('error', e => console.error('Lavalink node socket:', e && e.message));
+    });
+  } catch (e) { console.error('hook failed:', e.message); }
+}
+
 function attach(client) {
   if (manager) return;
   manager = new LavalinkManager({
@@ -36,9 +50,17 @@ function attach(client) {
       onEmptyQueue: { destroyAfterMs: 120000 },
     },
   });
+
   client.on('raw', d => manager.sendRawData(d));
+  manager.on('nodeError', (n, e) => console.error('Lavalink nodeError:', e && e.message));
+  manager.on('error', e => console.error('Lavalink manager error:', e && e.message));
+
   manager.init({ id: client.user.id, username: client.user.username });
-  manager.on('nodeError', (n, e) => console.error('Lavalink node:', e && e.message));
+
+  hookNodeErrors();
+  setTimeout(hookNodeErrors, 2000);
+  setTimeout(hookNodeErrors, 8000);
+
   console.log('Lavalink attached:', HOST);
 }
 
@@ -75,7 +97,6 @@ async function run(it) {
   if (!MINE.has(it.commandName)) return false;
   if (!manager) { await it.reply({ embeds: [err('Audio engine not ready yet.')], ephemeral: true }); return true; }
   const p = manager.getPlayer(it.guildId);
-  const gid = it.guildId;
 
   switch (it.commandName) {
 
