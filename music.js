@@ -8,9 +8,9 @@ const ok = t => new EmbedBuilder().setColor(C.green).setTitle(`✔  ${t}`);
 
 const MINE = new Set(['play', 'skip', 'stop', 'pause', 'resume', 'queue', 'nowplaying']);
 
-const HOST = process.env.LAVALINK_HOST || 'lavalinkv4.serenetia.com';
+const HOST = process.env.LAVALINK_HOST || 'freelavalinkvinster.in';
 const PORT = Number(process.env.LAVALINK_PORT || 443);
-const PASS = process.env.LAVALINK_PASSWORD || 'cizzle';
+const PASS = process.env.LAVALINK_PASSWORD || 'youshallnotpass';
 const SECURE = String(process.env.LAVALINK_SECURE ?? 'true') === 'true';
 
 let manager = null;
@@ -28,8 +28,8 @@ function attach(client) {
       password: PASS,
       authorization: PASS,
       secure: SECURE,
-      retryAmount: 20,
-      retryDelay: 5000,
+      retryAmount: 5,
+      retryDelay: 30000,
     }],
     sendToShard: (guildId, payload) =>
       client.guilds.cache.get(guildId)?.shard?.send(payload),
