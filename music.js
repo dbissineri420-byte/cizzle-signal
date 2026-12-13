@@ -42,14 +42,13 @@ async function api(path) {
   return r.json();
 }
 
-/* ---------- soundcloud audio ---------- */
-async function scFind(query) {
-  const r = await youtubedl(`scsearch1:${query}`, { ...FLAGS, dumpSingleJson: true });
-  const obj = r && r.entries ? r.entries[0] : r;
-  if (!obj) return null;
-  const url = obj.webpage_url || obj.url;
-  if (!url) return null;
-  return { title: obj.title || query, url };
+/* ---------- soundcloud ---------- */
+async function scFindList(query) {
+  const r = await youtubedl(`scsearch5:${query}`, { ...FLAGS, dumpSingleJson: true, flatPlaylist: true });
+  const arr = r && r.entries ? r.entries : [r];
+  return arr.filter(Boolean)
+    .map(o => ({ title: o.title || query, url: o.webpage_url || o.url }))
+    .filter(x => x.url);
 }
 
 /* ---------- resolve ---------- */
@@ -114,18 +113,32 @@ async function next(gid) {
   if (q.stopped) { q.stopped = false; q.busy = false; return; }
   const t = q.tracks.shift();
   if (!t) { q.current = null; q.busy = false; return; }
+
+  let proc = null;
   try {
-    const hit = await scFind(t.search);
-    if (!hit) { console.log('no match:', t.title); q.busy = false; return next(gid); }
-    const proc = youtubedl.exec(hit.url, { ...FLAGS, format: 'bestaudio/best', output: '-' },
-      { stdio: ['ignore', 'pipe', 'ignore'] });
-    q.proc = proc;
-    q.current = t.title;
-    q.player.play(createAudioResource(proc.stdout, { inputType: StreamType.Arbitrary }));
+    const hits = await scFindList(t.search);
+    for (const h of hits) {
+      try {
+        const info = await youtubedl(h.url, { ...FLAGS, dumpSingleJson: true });
+        if (!info || (info.formats && info.formats.length === 0)) continue;
+        proc = youtubedl.exec(h.url, { ...FLAGS, format: 'bestaudio/best', output: '-' },
+          { stdio: ['ignore', 'pipe', 'ignore'] });
+        break;
+      } catch (e) {
+        console.log('skip:', h.title, (e.message || '').split('\n').pop());
+      }
+    }
   } catch (e) {
-    console.log('play failed:', t.title, e && e.message);
+    console.log('search failed:', t.title, e && e.message);
+  }
+
+  if (!proc) {
+    console.log('no playable match:', t.title);
     q.busy = false; return next(gid);
   }
+  q.proc = proc;
+  q.current = t.title;
+  q.player.play(createAudioResource(proc.stdout, { inputType: StreamType.Arbitrary }));
   q.busy = false;
 }
 
