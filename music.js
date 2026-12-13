@@ -22,7 +22,11 @@ function hookNodeErrors() {
   try {
     const coll = manager.nodeManager.nodes || manager.nodeManager;
     if (!coll || !coll.forEach) return;
-    coll.forEach(n => { if (n && n.on) n.on('error', e => console.error('node socket:', e && e.message)); });
+    coll.forEach(n => {
+      if (!n || !n.on) return;
+      n.on('error', e => console.error('node socket:', e && e.message));
+      n.on('disconnect', c => console.error('node disconnect:', c && (c.message || c)));
+    });
   } catch (e) { console.error('hook failed:', e.message); }
 }
 
@@ -48,6 +52,7 @@ async function attach(client) {
     await manager.init({ id: client.user.id, username: client.user.username });
 
     manager.nodeManager.createNode({
+      id: 'main',
       host: HOST,
       port: PORT,
       password: PASS,
@@ -65,16 +70,6 @@ async function attach(client) {
   } catch (e) {
     console.error('attach failed:', e && e.message);
   }
-}
-
-function nodeReady() {
-  try {
-    const coll = manager && (manager.nodeManager.nodes || manager.nodeManager);
-    if (!coll) return false;
-    let ok2 = false;
-    coll.forEach(n => { if (n && n.connected) ok2 = true; });
-    return ok2;
-  } catch { return false; }
 }
 
 async function playerFor(it) {
@@ -115,7 +110,6 @@ async function run(it) {
 
     case 'play': {
       await it.deferReply();
-      if (!nodeReady()) return it.editReply({ embeds: [err('No audio node connected — check the host logs.')] });
       const { p: player, error } = await playerFor(it);
       if (error) return it.editReply({ embeds: [err(error)] });
 
@@ -123,7 +117,7 @@ async function run(it) {
       try {
         res = await manager.search({ query: it.options.getString('query') }, it.user);
       } catch (e) {
-        return it.editReply({ embeds: [err('Search failed — try another link.')] });
+        return it.editReply({ embeds: [err((e && e.message || 'search failed').slice(0, 160))] });
       }
       if (!res || !res.tracks || !res.tracks.length) return it.editReply({ embeds: [err('Nothing found.')] });
 
