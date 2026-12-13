@@ -1,11 +1,8 @@
-const { Readable } = require('stream');
 const { joinVoiceChannel, createAudioPlayer, createAudioResource, AudioPlayerStatus,
         VoiceConnectionStatus, entersState, StreamType } = require('@discordjs/voice');
 const { EmbedBuilder, SlashCommandBuilder } = require('discord.js');
+const youtubedl = require('youtube-dl-exec');
 process.env.FFMPEG_PATH = require('ffmpeg-static');
-
-let Lib = require('spotifydl-x');
-Lib = Lib.default || Lib;
 
 const C = { gold: 0xF5C542, green: 0x3BA55D, red: 0xED4245, blue: 0x5865F2 };
 const BAR = '━━━━━━━━━━━━━━━━━━';
@@ -16,19 +13,9 @@ const MAX = 50;
 
 const MINE = new Set(['play', 'skip', 'stop', 'pause', 'resume', 'queue', 'nowplaying']);
 
-let sp = null, spToken = null, spExp = 0;
+const FLAGS = { quiet: true, noWarnings: true, noPlaylist: true };
 
-const withTimeout = (p, ms, label) => Promise.race([
-  p,
-  new Promise((_, rej) => setTimeout(() => rej(new Error(label + ' timed out')), ms)),
-]);
-
-function client() {
-  const id = process.env.SPOTIFY_CLIENT_ID, sec = process.env.SPOTIFY_CLIENT_SECRET;
-  if (!id || !sec) throw new Error('Spotify keys missing on the host.');
-  if (!sp) sp = new Lib({ clientId: id.trim(), clientSecret: sec.trim() });
-  return sp;
-}
+let spToken = null, spExp = 0;
 
 async function token() {
   if (spToken && Date.now() < spExp - 60000) return spToken;
@@ -55,35 +42,24 @@ async function api(path) {
   return r.json();
 }
 
-const trackUrl = id => `https://open.spotify.com/track/${id}`;
-const idOf = u => (u.match(/track\/([A-Za-z0-9]+)/) || [])[1];
-
-async function grab(url) {
-  let last = null;
-  for (let i = 0; i < 3; i++) {
-    try {
-      sp = null;
-      const c = client();
-      console.log(`  [${i + 1}] downloadTrack`);
-      const buf = await withTimeout(c.downloadTrack(url), 30000, 'downloadTrack');
-      if (buf && buf.length) return buf;
-      last = new Error('empty buffer');
-    } catch (e) {
-      last = e;
-      console.log(`  [${i + 1}] failed:`, e.message);
-    }
-    await new Promise(r => setTimeout(r, 800));
-  }
-  throw last || new Error('download failed');
+/* ---------- soundcloud audio ---------- */
+async function scFind(query) {
+  const r = await youtubedl(`scsearch1:${query}`, { ...FLAGS, dumpSingleJson: true });
+  const obj = r && r.entries ? r.entries[0] : r;
+  if (!obj) return null;
+  const url = obj.webpage_url || obj.url;
+  if (!url) return null;
+  return { title: obj.title || query, url };
 }
 
+/* ---------- resolve ---------- */
 async function resolve(q) {
   const out = [];
 
   if (/open\.spotify\.com\/track\//.test(q)) {
-    const id = idOf(q);
+    const id = (q.match(/track\/([A-Za-z0-9]+)/) || [])[1];
     const t = await api(`/tracks/${id}`);
-    out.push({ title: `${t.name} — ${t.artists.map(a => a.name).join(', ')}`, url: trackUrl(id) });
+    out.push({ title: `${t.name} — ${t.artists.map(a => a.name).join(', ')}`, search: `${t.name} ${t.artists.map(a => a.name).join(' ')}` });
     return out;
   }
 
@@ -94,18 +70,19 @@ async function resolve(q) {
     const items = ((d.tracks && d.tracks.items) || []).slice(0, MAX);
     for (const i of items) {
       const t = i.track || i;
-      if (!t || !t.id) continue;
-      out.push({ title: `${t.name} — ${(t.artists || []).map(a => a.name).join(', ')}`, url: trackUrl(t.id) });
+      if (!t || !t.name) continue;
+      out.push({ title: `${t.name} — ${(t.artists || []).map(a => a.name).join(', ')}`, search: `${t.name} ${(t.artists || []).map(a => a.name).join(' ')}` });
     }
     return out;
   }
 
   const s = await api(`/search?q=${encodeURIComponent(q)}&type=track&limit=1`);
   const hit = s.tracks && s.tracks.items && s.tracks.items[0];
-  if (hit) out.push({ title: `${hit.name} — ${hit.artists.map(a => a.name).join(', ')}`, url: trackUrl(hit.id) });
+  if (hit) out.push({ title: `${hit.name} — ${hit.artists.map(a => a.name).join(', ')}`, search: `${hit.name} ${hit.artists.map(a => a.name).join(' ')}` });
   return out;
 }
 
+/* ---------- voice ---------- */
 async function connect(it) {
   const ch = it.member?.voice?.channel;
   if (!ch) return null;
@@ -123,7 +100,7 @@ async function connect(it) {
   });
   const player = createAudioPlayer();
   conn.subscribe(player);
-  q = { conn, player, tracks: [], current: null, busy: false, stopped: false };
+  q = { conn, player, tracks: [], current: null, busy: false, stopped: false, proc: null };
   Q.set(it.guildId, q);
   player.on(AudioPlayerStatus.Idle, () => { if (!q.busy) next(it.guildId); });
   player.on('error', () => { if (!q.busy) next(it.guildId); });
@@ -138,13 +115,15 @@ async function next(gid) {
   const t = q.tracks.shift();
   if (!t) { q.current = null; q.busy = false; return; }
   try {
-    console.log('downloading:', t.title);
-    const buf = await grab(t.url);
-    console.log('downloaded bytes:', buf.length);
+    const hit = await scFind(t.search);
+    if (!hit) { console.log('no match:', t.title); q.busy = false; return next(gid); }
+    const proc = youtubedl.exec(hit.url, { ...FLAGS, format: 'bestaudio/best', output: '-' },
+      { stdio: ['ignore', 'pipe', 'ignore'] });
+    q.proc = proc;
     q.current = t.title;
-    q.player.play(createAudioResource(Readable.from(buf), { inputType: StreamType.Arbitrary }));
+    q.player.play(createAudioResource(proc.stdout, { inputType: StreamType.Arbitrary }));
   } catch (e) {
-    console.error('DOWNLOAD FAILED:', t.title, e && e.message);
+    console.log('play failed:', t.title, e && e.message);
     q.busy = false; return next(gid);
   }
   q.busy = false;
@@ -188,6 +167,7 @@ async function run(it) {
       await it.deferReply();
       if (!q?.current) return it.editReply({ embeds: [err('Nothing playing.')] });
       q.stopped = true;
+      try { q.proc?.kill(); } catch {}
       q.player.stop();
       return it.editReply({ embeds: [ok('Skipped.')] });
     }
@@ -196,6 +176,7 @@ async function run(it) {
       await it.deferReply();
       if (!q) return it.editReply({ embeds: [err('Not connected.')] });
       q.tracks = []; q.current = null; q.stopped = true;
+      try { q.proc?.kill(); } catch {}
       q.player.stop();
       return it.editReply({ embeds: [ok('Stopped.')] });
     }
