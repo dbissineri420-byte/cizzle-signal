@@ -4,7 +4,7 @@ const { joinVoiceChannel, createAudioPlayer, createAudioResource, AudioPlayerSta
 const { EmbedBuilder, SlashCommandBuilder } = require('discord.js');
 process.env.FFMPEG_PATH = require('ffmpeg-static');
 
-let Lib = require('spotifydl-core');
+let Lib = require('spotifydl-x');
 Lib = Lib.default || Lib;
 
 const C = { gold: 0xF5C542, green: 0x3BA55D, red: 0xED4245, blue: 0x5865F2 };
@@ -64,13 +64,10 @@ async function grab(url) {
     try {
       sp = null;
       const c = client();
-      console.log(`  [${i + 1}] getTrack`);
-      await withTimeout(c.getTrack(url), 10000, 'getTrack');
       console.log(`  [${i + 1}] downloadTrack`);
       const buf = await withTimeout(c.downloadTrack(url), 30000, 'downloadTrack');
       if (buf && buf.length) return buf;
       last = new Error('empty buffer');
-      console.log(`  [${i + 1}] empty buffer`);
     } catch (e) {
       last = e;
       console.log(`  [${i + 1}] failed:`, e.message);
