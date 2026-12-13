@@ -1,7 +1,7 @@
 const { joinVoiceChannel, createAudioPlayer, createAudioResource, AudioPlayerStatus,
         VoiceConnectionStatus, entersState, StreamType } = require('@discordjs/voice');
 const { EmbedBuilder, SlashCommandBuilder } = require('discord.js');
-const playdl = require('play-dl');
+const youtubedl = require('youtube-dl-exec');
 process.env.FFMPEG_PATH = require('ffmpeg-static');
 
 const C = { gold: 0xF5C542, green: 0x3BA55D, red: 0xED4245, blue: 0x5865F2 };
@@ -10,70 +10,103 @@ const err = t => new EmbedBuilder().setColor(C.red).setTitle(`✖  ${t}`);
 const ok = t => new EmbedBuilder().setColor(C.green).setTitle(`✔  ${t}`);
 const Q = new Map();
 const MAX = 50;
-let spReady = false;
 
 const MINE = new Set(['play', 'skip', 'stop', 'pause', 'resume', 'queue', 'nowplaying']);
 
-async function initSpotify() {
-  const id = process.env.SPOTIFY_CLIENT_ID;
-  const sec = process.env.SPOTIFY_CLIENT_SECRET;
-  if (!id || !sec) { console.log('No Spotify keys — YouTube only.'); return; }
-  try {
-    const res = await fetch('https://accounts.spotify.com/api/token', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Authorization: 'Basic ' + Buffer.from(`${id.trim()}:${sec.trim()}`).toString('base64'),
-      },
-      body: 'grant_type=client_credentials',
-    });
-    if (!res.ok) throw new Error(`token endpoint said ${res.status}`);
-    const j = await res.json();
-    await playdl.setToken({
-      spotify: {
-        client_id: id.trim(),
-        client_secret: sec.trim(),
-        refresh_token: '',
-        access_token: j.access_token,
-        expires_in: j.expires_in,
-        token_type: 'Bearer',
-      },
-    });
-    spReady = true;
-    console.log('Spotify ready');
-  } catch (e) { console.error('Spotify init failed:', e.message); }
+const FLAGS = {
+  noPlaylist: true,
+  quiet: true,
+  noWarnings: true,
+  extractorArgs: 'youtube:player_client=android,web',
+};
+
+/* ---------- spotify ---------- */
+let spToken = null, spExp = 0;
+async function spAuth() {
+  if (spToken && Date.now() < spExp - 60000) return spToken;
+  const id = process.env.SPOTIFY_CLIENT_ID, sec = process.env.SPOTIFY_CLIENT_SECRET;
+  if (!id || !sec) throw new Error('Spotify keys missing on the host.');
+  const res = await fetch('https://accounts.spotify.com/api/token', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Authorization: 'Basic ' + Buffer.from(`${id.trim()}:${sec.trim()}`).toString('base64'),
+    },
+    body: 'grant_type=client_credentials',
+  });
+  if (!res.ok) throw new Error(`Spotify auth ${res.status}`);
+  const j = await res.json();
+  spToken = j.access_token;
+  spExp = Date.now() + j.expires_in * 1000;
+  return spToken;
 }
 
+const spId = u => (u.match(/(track|playlist|album)\/([A-Za-z0-9]+)/) || [])[2];
+const spKind = u => (u.match(/(track|playlist|album)\//) || [])[1];
+
+async function spGet(path) {
+  const t = await spAuth();
+  const r = await fetch(`https://api.spotify.com/v1${path}`, { headers: { Authorization: `Bearer ${t}` } });
+  if (!r.ok) throw new Error(`Spotify API ${r.status}`);
+  return r.json();
+}
+
+/* ---------- youtube ---------- */
+function ytFrom(obj) {
+  if (!obj) return null;
+  if (obj.entries) obj = obj.entries[0];
+  if (!obj || !obj.id) return null;
+  return { title: obj.title, url: `https://www.youtube.com/watch?v=${obj.id}`, dur: obj.duration };
+}
+
+async function ytInfo(url) {
+  const r = await youtubedl(url, { ...FLAGS, dumpSingleJson: true });
+  return ytFrom(r);
+}
+
+async function ytSearch(q) {
+  const r = await youtubedl(`ytsearch1:${q}`, { ...FLAGS, dumpSingleJson: true });
+  return ytFrom(r);
+}
+
+/* ---------- resolve ---------- */
 async function resolve(q) {
   const out = [];
-  let isSp = false;
-  try { isSp = playdl.sp_validate(q); } catch { isSp = false; }
+  let kind = null, id = null;
+  if (/open\.spotify\.com/.test(q)) { kind = spKind(q); id = spId(q); }
 
-  if (isSp) {
-    if (!spReady) throw new Error('Spotify is not connected — check the host logs.');
-    const sp = await playdl.spotify(q);
-    const line = o => `${o.name} ${(o.artists || []).map(a => a.name).join(' ')}`;
-    if (sp.type === 'track') out.push({ title: `${sp.name} — ${(sp.artists || []).map(a => a.name).join(', ')}`, search: line(sp) });
-    else for (const t of sp.tracks.slice(0, MAX)) out.push({ title: `${t.name} — ${(t.artists || []).map(a => a.name).join(', ')}`, search: line(t) });
+  if (kind === 'track') {
+    const t = await spGet(`/tracks/${id}`);
+    out.push({ title: `${t.name} — ${t.artists.map(a => a.name).join(', ')}`, search: `${t.name} ${t.artists.map(a => a.name).join(' ')}` });
+    return out;
+  }
+  if (kind === 'playlist' || kind === 'album') {
+    const d = await spGet(kind === 'playlist' ? `/playlists/${id}/tracks?limit=${MAX}` : `/albums/${id}/tracks?limit=${MAX}`);
+    const items = (d.items || []).map(i => i.track || i);
+    for (const t of items) {
+      if (!t || !t.name) continue;
+      out.push({ title: `${t.name} — ${(t.artists || []).map(a => a.name).join(', ')}`, search: `${t.name} ${(t.artists || []).map(a => a.name).join(' ')}` });
+    }
     return out;
   }
 
-  const kind = playdl.yt_validate(q);
-  if (kind === 'video') {
-    const d = (await playdl.video_info(q)).video_details;
-    return [{ title: d.title, url: d.url, dur: d.durationInSec }];
-  }
-  if (kind === 'playlist') {
-    const pl = await playdl.playlist_info(q, { incomplete: true });
-    const vids = await pl.all_videos();
-    for (const v of vids.slice(0, MAX)) out.push({ title: v.title, url: v.url, dur: v.durationInSec });
+  if (/youtu\.be|youtube\.com/.test(q)) {
+    if (/[?&]list=/.test(q) && !/[?&]v=/.test(q)) {
+      const r = await youtubedl(q, { ...FLAGS, noPlaylist: false, dumpSingleJson: true, flatPlaylist: true });
+      for (const e of (r.entries || []).slice(0, MAX)) out.push({ title: e.title, url: `https://www.youtube.com/watch?v=${e.id}` });
+      return out;
+    }
+    const v = await ytInfo(q);
+    if (v) out.push(v);
     return out;
   }
-  const res = await playdl.search(q, { limit: 1, source: { youtube: 'video' } });
-  if (!res.length) return out;
-  return [{ title: res[0].title, url: res[0].url, dur: res[0].durationInSec }];
+
+  const s = await ytSearch(q);
+  if (s) out.push(s);
+  return out;
 }
 
+/* ---------- voice ---------- */
 async function connect(it) {
   const ch = it.member?.voice?.channel;
   if (!ch) return null;
@@ -91,7 +124,7 @@ async function connect(it) {
   });
   const player = createAudioPlayer();
   conn.subscribe(player);
-  q = { conn, player, tracks: [], current: null, busy: false, stopped: false };
+  q = { conn, player, tracks: [], current: null, busy: false, stopped: false, proc: null };
   Q.set(it.guildId, q);
   player.on(AudioPlayerStatus.Idle, () => { if (!q.busy) next(it.guildId); });
   player.on('error', () => { if (!q.busy) next(it.guildId); });
@@ -108,13 +141,15 @@ async function next(gid) {
   try {
     let url = t.url;
     if (!url) {
-      const s = await playdl.search(t.search, { limit: 1, source: { youtube: 'video' } });
-      if (!s.length) { q.busy = false; return next(gid); }
-      url = s[0].url;
+      const s = await ytSearch(t.search);
+      if (!s) { q.busy = false; return next(gid); }
+      url = s.url;
     }
-    const stream = await playdl.stream(url, { quality: 2 });
+    const proc = youtubedl.exec(url, { ...FLAGS, format: 'bestaudio/best', output: '-' },
+      { stdio: ['ignore', 'pipe', 'ignore'] });
+    q.proc = proc;
     q.current = t.title;
-    q.player.play(createAudioResource(stream.stream, { inputType: StreamType.Arbitrary, inlineVolume: true }));
+    q.player.play(createAudioResource(proc.stdout, { inputType: StreamType.Arbitrary, inlineVolume: true }));
   } catch { q.busy = false; return next(gid); }
   q.busy = false;
 }
@@ -139,9 +174,8 @@ async function run(it) {
     case 'play': {
       await it.deferReply();
       if (!it.member?.voice?.channel) return it.editReply({ embeds: [err('Join a voice channel first.')] });
-      const query = it.options.getString('query');
       let tracks;
-      try { tracks = await resolve(query); }
+      try { tracks = await resolve(it.options.getString('query')); }
       catch (e) { return it.editReply({ embeds: [err(e.message.slice(0, 150))] }); }
       if (!tracks.length) return it.editReply({ embeds: [err('Nothing found.')] });
       const queue = await connect(it);
@@ -149,16 +183,16 @@ async function run(it) {
       const room = MAX - queue.tracks.length;
       queue.tracks.push(...tracks.slice(0, Math.max(room, 0)));
       if (!queue.current) next(gid);
-      const head = tracks[0].title;
       return it.editReply({ embeds: [new EmbedBuilder().setColor(C.gold)
         .setTitle(tracks.length > 1 ? '▸  QUEUED PLAYLIST' : '▸  QUEUED')
-        .setDescription(`${BAR}\n${tracks.length > 1 ? `**${tracks.length} tracks**\nStarting with **${head}**` : `**${head}**`}\n${BAR}`)] });
+        .setDescription(`${BAR}\n${tracks.length > 1 ? `**${tracks.length} tracks**` : `**${tracks[0].title}**`}\n${BAR}`)] });
     }
 
     case 'skip': {
       await it.deferReply();
       if (!q?.current) return it.editReply({ embeds: [err('Nothing playing.')] });
       q.stopped = true;
+      try { q.proc?.kill(); } catch {}
       q.player.stop();
       return it.editReply({ embeds: [ok('Skipped.')] });
     }
@@ -167,6 +201,7 @@ async function run(it) {
       await it.deferReply();
       if (!q) return it.editReply({ embeds: [err('Not connected.')] });
       q.tracks = []; q.current = null; q.stopped = true;
+      try { q.proc?.kill(); } catch {}
       q.player.stop();
       return it.editReply({ embeds: [ok('Stopped.')] });
     }
@@ -203,7 +238,5 @@ async function run(it) {
   }
   return true;
 }
-
-initSpotify();
 
 module.exports = { cmds, run, Q };
