@@ -10,20 +10,41 @@ const err = t => new EmbedBuilder().setColor(C.red).setTitle(`✖  ${t}`);
 const ok = t => new EmbedBuilder().setColor(C.green).setTitle(`✔  ${t}`);
 const Q = new Map();
 const MAX = 50;
+let spReady = false;
 
 const MINE = new Set(['play', 'skip', 'stop', 'pause', 'resume', 'queue', 'nowplaying']);
 
+async function initSpotify() {
+  if (!process.env.SPOTIFY_CLIENT_ID || !process.env.SPOTIFY_CLIENT_SECRET) return;
+  try {
+    await playdl.setToken({
+      spotify: {
+        client_id: process.env.SPOTIFY_CLIENT_ID,
+        client_secret: process.env.SPOTIFY_CLIENT_SECRET,
+        refresh_token: '',
+        access_token: '',
+        expires_in: 0,
+      },
+    });
+    spReady = true;
+    console.log('Spotify ready');
+  } catch (e) { console.error('Spotify init failed:', e.message); }
+}
+
 async function resolve(q) {
   const out = [];
-  if (playdl.is_expired()) await playdl.refreshToken().catch(() => {});
-  if (playdl.sp_validate(q)) {
-    if (!process.env.SPOTIFY_CLIENT_ID) throw new Error('Spotify keys not set on the host.');
+  let isSp = false;
+  try { isSp = playdl.sp_validate(q); } catch { isSp = false; }
+
+  if (isSp) {
+    if (!spReady) throw new Error('Spotify is not connected on the host.');
     const sp = await playdl.spotify(q);
     const line = o => `${o.name} ${(o.artists || []).map(a => a.name).join(' ')}`;
     if (sp.type === 'track') out.push({ title: `${sp.name} — ${(sp.artists || []).map(a => a.name).join(', ')}`, search: line(sp) });
     else for (const t of sp.tracks.slice(0, MAX)) out.push({ title: `${t.name} — ${(t.artists || []).map(a => a.name).join(', ')}`, search: line(t) });
     return out;
   }
+
   const kind = playdl.yt_validate(q);
   if (kind === 'video') {
     const d = (await playdl.video_info(q)).video_details;
@@ -169,5 +190,7 @@ async function run(it) {
   }
   return true;
 }
+
+initSpotify();
 
 module.exports = { cmds, run, Q };
