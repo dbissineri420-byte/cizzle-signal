@@ -8,15 +8,26 @@ const ok = t => new EmbedBuilder().setColor(C.green).setTitle(`✔  ${t}`);
 
 const MINE = new Set(['play', 'skip', 'stop', 'pause', 'resume', 'queue', 'nowplaying']);
 
-const HOST = process.env.LAVALINK_HOST || 'freelavalinkvinster.in';
-const PORT = Number(process.env.LAVALINK_PORT || 443);
-const PASS = process.env.LAVALINK_PASSWORD || 'youshallnotpass';
-const SECURE = String(process.env.LAVALINK_SECURE ?? 'true') === 'true';
+const HOST = (process.env.LAVALINK_HOST || 'lavalink-v4.triniumhost.com').trim();
+const PORT = Number((process.env.LAVALINK_PORT || '443').trim());
+const PASS = (process.env.LAVALINK_PASSWORD || 'free').trim();
+const SECURE = String(process.env.LAVALINK_SECURE ?? 'true').trim() === 'true';
 
 let manager = null;
 
 process.on('uncaughtException', e => console.error('UNCAUGHT:', e && e.message));
 process.on('unhandledRejection', e => console.error('UNHANDLED:', e && e.message));
+
+async function probe() {
+  const url = `${SECURE ? 'https' : 'http'}://${HOST}:${PORT}/v4/info`;
+  try {
+    const r = await fetch(url, { headers: { Authorization: PASS } });
+    const body = await r.text();
+    console.log('node probe:', url, '->', r.status, body.slice(0, 200));
+  } catch (e) {
+    console.log('node probe FAILED:', url, e && e.message);
+  }
+}
 
 function attach(client) {
   if (manager) return;
@@ -48,8 +59,9 @@ function attach(client) {
   manager.nodeManager.on('disconnect', (n, r) => console.error('node disconnect:', r && (r.message || r)));
   manager.on('error', e => console.error('manager error:', e && e.message));
 
+  probe();
   manager.init({ ...client.user });
-  console.log('Lavalink init:', HOST, PORT, 'secure=' + SECURE);
+  console.log('Lavalink init:', HOST, PORT, 'secure=' + SECURE, 'passLen=' + PASS.length);
 }
 
 async function playerFor(it) {
