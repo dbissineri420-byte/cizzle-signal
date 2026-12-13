@@ -17,7 +17,7 @@ const FLAGS = {
   noPlaylist: true,
   quiet: true,
   noWarnings: true,
-  extractorArgs: 'youtube:player_client=android,web',
+  extractorArgs: 'youtube:player_client=android_vr,tv,web',
 };
 
 /* ---------- spotify ---------- */
@@ -47,7 +47,7 @@ const spKind = u => (u.match(/(track|playlist|album)\//) || [])[1];
 async function spGet(path) {
   const t = await spAuth();
   const r = await fetch(`https://api.spotify.com/v1${path}`, { headers: { Authorization: `Bearer ${t}` } });
-  if (!r.ok) throw new Error(`Spotify API ${r.status}`);
+  if (!r.ok) throw new Error(`Spotify API ${r.status} on ${path.split('?')[0]}`);
   return r.json();
 }
 
@@ -81,9 +81,10 @@ async function resolve(q) {
     return out;
   }
   if (kind === 'playlist' || kind === 'album') {
-    const d = await spGet(kind === 'playlist' ? `/playlists/${id}/tracks?limit=${MAX}` : `/albums/${id}/tracks?limit=${MAX}`);
-    const items = (d.items || []).map(i => i.track || i);
-    for (const t of items) {
+    const d = kind === 'playlist' ? await spGet(`/playlists/${id}`) : await spGet(`/albums/${id}`);
+    const items = ((d.tracks && d.tracks.items) || []).slice(0, MAX);
+    for (const i of items) {
+      const t = i.track || i;
       if (!t || !t.name) continue;
       out.push({ title: `${t.name} — ${(t.artists || []).map(a => a.name).join(', ')}`, search: `${t.name} ${(t.artists || []).map(a => a.name).join(' ')}` });
     }
