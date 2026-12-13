@@ -10,7 +10,7 @@
     "express": "^4.19.2",
     "dotenv": "^16.4.5",
     "libsodium-wrappers": "^0.7.13",
-    "spotifydl-core": "latest",
+    "spotifydl-x": "latest",
     "ffmpeg-static": "^5.2.0"
   }
 }
