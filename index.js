@@ -197,6 +197,7 @@ const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBit
                                       GatewayIntentBits.GuildVoiceStates] });
 client.once('ready', async () => {
   console.log('Cizzle online as ' + client.user.tag);
+  music.attach(client);
   for (const g of (await pool.query("SELECT * FROM giveaways WHERE status='open'")).rows) armGiveaway(g);
   for (const l of (await pool.query("SELECT * FROM logs WHERE ends_at IS NOT NULL AND resolved=0")).rows) armMod(l);
 });
