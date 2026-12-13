@@ -10,7 +10,6 @@
     "express": "^4.19.2",
     "dotenv": "^16.4.5",
     "libsodium-wrappers": "^0.7.13",
-    "youtube-dl-exec": "^3.0.12",
-    "ffmpeg-static": "^5.2.0"
+    "lavalink-client": "latest"
   }
 }
