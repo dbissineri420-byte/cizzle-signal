@@ -154,8 +154,8 @@ app.get('/register', async (_, r) => {
     A().setName('userlookup').setDescription('User dossier + alt check (admin)')
       .addUserOption(o => o.setName('user').setDescription('Target').setRequired(true)),
     A().setName('dm').setDescription('DM a user or everyone (admin)')
-      .addUserOption(o => o.setName('user').setDescription('Target — leave blank for everyone'))
-      .addStringOption(o => o.setName('text').setDescription('Message').setRequired(true).setMaxLength(1500)),
+      .addStringOption(o => o.setName('text').setDescription('Message').setRequired(true).setMaxLength(1500))
+      .addUserOption(o => o.setName('user').setDescription('Target — leave blank for everyone')),
     A().setName('admin').setDescription('Economy admin')
       .addSubcommand(s => s.setName('give').setDescription('Grant coins')
         .addUserOption(o => o.setName('user').setDescription('Who').setRequired(true))
