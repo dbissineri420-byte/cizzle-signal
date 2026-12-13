@@ -16,14 +16,12 @@ const MAX = 50;
 
 const MINE = new Set(['play', 'skip', 'stop', 'pause', 'resume', 'queue', 'nowplaying']);
 
-/* ---------- spotify ---------- */
 let sp = null, spToken = null, spExp = 0;
 
 function client() {
-  if (sp) return sp;
   const id = process.env.SPOTIFY_CLIENT_ID, sec = process.env.SPOTIFY_CLIENT_SECRET;
   if (!id || !sec) throw new Error('Spotify keys missing on the host.');
-  sp = new Lib({ clientId: id.trim(), clientSecret: sec.trim() });
+  if (!sp) sp = new Lib({ clientId: id.trim(), clientSecret: sec.trim() });
   return sp;
 }
 
@@ -55,7 +53,22 @@ async function api(path) {
 const trackUrl = id => `https://open.spotify.com/track/${id}`;
 const idOf = u => (u.match(/track\/([A-Za-z0-9]+)/) || [])[1];
 
-/* ---------- resolve ---------- */
+async function grab(url) {
+  let last = null;
+  for (let i = 0; i < 3; i++) {
+    try {
+      sp = null;
+      const c = client();
+      await c.getTrack(url);
+      const buf = await c.downloadTrack(url);
+      if (buf && buf.length) return buf;
+      last = new Error('empty buffer');
+    } catch (e) { last = e; }
+    await new Promise(r => setTimeout(r, 800));
+  }
+  throw last || new Error('download failed');
+}
+
 async function resolve(q) {
   const out = [];
 
@@ -85,7 +98,6 @@ async function resolve(q) {
   return out;
 }
 
-/* ---------- voice ---------- */
 async function connect(it) {
   const ch = it.member?.voice?.channel;
   if (!ch) return null;
@@ -119,8 +131,8 @@ async function next(gid) {
   if (!t) { q.current = null; q.busy = false; return; }
   try {
     console.log('downloading:', t.title);
-    const buf = await client().downloadTrack(t.url);
-    console.log('downloaded bytes:', buf && buf.length);
+    const buf = await grab(t.url);
+    console.log('downloaded bytes:', buf.length);
     q.current = t.title;
     q.player.play(createAudioResource(Readable.from(buf), { inputType: StreamType.Arbitrary }));
   } catch (e) {
