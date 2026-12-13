@@ -11,6 +11,8 @@ const ok = t => new EmbedBuilder().setColor(C.green).setTitle(`✔  ${t}`);
 const Q = new Map();
 const MAX = 50;
 
+const MINE = new Set(['play', 'skip', 'stop', 'pause', 'resume', 'queue', 'nowplaying']);
+
 async function resolve(q) {
   const out = [];
   if (playdl.is_expired()) await playdl.refreshToken().catch(() => {});
@@ -95,6 +97,7 @@ const cmds = [
 ];
 
 async function run(it) {
+  if (!MINE.has(it.commandName)) return false;
   const gid = it.guildId;
   const q = Q.get(gid);
   switch (it.commandName) {
