@@ -18,6 +18,11 @@ const MINE = new Set(['play', 'skip', 'stop', 'pause', 'resume', 'queue', 'nowpl
 
 let sp = null, spToken = null, spExp = 0;
 
+const withTimeout = (p, ms, label) => Promise.race([
+  p,
+  new Promise((_, rej) => setTimeout(() => rej(new Error(label + ' timed out')), ms)),
+]);
+
 function client() {
   const id = process.env.SPOTIFY_CLIENT_ID, sec = process.env.SPOTIFY_CLIENT_SECRET;
   if (!id || !sec) throw new Error('Spotify keys missing on the host.');
@@ -59,11 +64,17 @@ async function grab(url) {
     try {
       sp = null;
       const c = client();
-      await c.getTrack(url);
-      const buf = await c.downloadTrack(url);
+      console.log(`  [${i + 1}] getTrack`);
+      await withTimeout(c.getTrack(url), 10000, 'getTrack');
+      console.log(`  [${i + 1}] downloadTrack`);
+      const buf = await withTimeout(c.downloadTrack(url), 30000, 'downloadTrack');
       if (buf && buf.length) return buf;
       last = new Error('empty buffer');
-    } catch (e) { last = e; }
+      console.log(`  [${i + 1}] empty buffer`);
+    } catch (e) {
+      last = e;
+      console.log(`  [${i + 1}] failed:`, e.message);
+    }
     await new Promise(r => setTimeout(r, 800));
   }
   throw last || new Error('download failed');
