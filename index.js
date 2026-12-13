@@ -4,6 +4,7 @@ const { Pool } = require('pg');
 const { Client, GatewayIntentBits, EmbedBuilder, ActionRowBuilder,
         ButtonBuilder, ButtonStyle, REST, Routes, SlashCommandBuilder } = require('discord.js');
 const { joinVoiceChannel, VoiceConnectionStatus, entersState } = require('@discordjs/voice');
+const music = require('./music');
 
 const ADMIN_ID = '899275599607136328';
 const C = { gold: 0xF5C542, green: 0x3BA55D, red: 0xED4245, blue: 0x5865F2,
@@ -135,6 +136,9 @@ app.get('/register', async (_, r) => {
     A().setName('join').setDescription('Join a voice channel')
       .addSubcommand(s => s.setName('vc').setDescription('Join the voice channel you are in')),
     A().setName('leave').setDescription('Leave voice'),
+
+    /* --- music --- */
+    ...music.cmds,
 
     /* --- admin --- */
     A().setName('admin-ban').setDescription('Ban a user')
@@ -356,6 +360,7 @@ client.on('interactionCreate', async it => {
   if (!it.isChatInputCommand()) return;
   const uid = it.user.id;
   const a = it.options.getInteger('amount');
+  if (await music.run(it)) return;
   try {
     switch (it.commandName) {
 
@@ -363,6 +368,7 @@ client.on('interactionCreate', async it => {
         .setDescription(`${BAR}\n**ECONOMY**\n\`/balance\` \`/bank\` \`/daily\` \`/weekly\` \`/monthly\` \`/work\` \`/steal\`\n\n` +
           `**CASINO**\n\`/casino\` and \`/casino-slots\` \`/casino-blackjack\` \`/casino-poker\` \`/casino-lottery\` \`/casino-russianroulette\`\n\n` +
           `**VOICE**\n\`/join vc\` \`/leave\`\n\n` +
+          `**MUSIC**\n\`/play\` \`/skip\` \`/stop\` \`/pause\` \`/resume\` \`/queue\` \`/nowplaying\`\n\n` +
           `**SOCIAL**\n\`/giveaway\` \`/leaderboard\` \`/vip\` \`/bug\`\n${BAR}\n` +
           `Bank is safe from games and theft.\nSteal works 20%, up to 15% of a wallet.\nVIP: 4× daily + \`/monthly\`.`)] });
 
